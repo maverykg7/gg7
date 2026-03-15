@@ -1,0 +1,745 @@
+--[[
+    GK HUB - VERSÃO COMPLETA
+    Desenvolvido por Maveryk1t
+    Características:
+    - Food: 1 pet por comida (lista atualizada a cada 0.5s)
+    - Enemies: TODAS as zonas atacam TODOS os inimigos da zona
+    - Inimigos: Summer, Winter, Draco, Sphinx, Crystal, Mummy, Spike
+    - Bosses: todos os pets atacam um boss por vez
+    - Eggs: Auto Plant (9x), Auto Hatch (1x), Auto Nests (2x)
+]]
+
+local Rayfield = loadstring(game:HttpGet('https://sirius.menu/rayfield'))()
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
+local UserInputService = game:GetService("UserInputService")
+local LocalPlayer = Players.LocalPlayer
+
+-- ========== REMOTES ==========
+local Remotes = ReplicatedStorage and ReplicatedStorage:FindFirstChild("Remotes")
+local Functions = Remotes and Remotes:FindFirstChild("Functions")
+local Events = Remotes and Remotes:FindFirstChild("Events")
+
+local CombatRemote = Functions and Functions:FindFirstChild("CombatRF")
+local CollectionRemote = Functions and Functions:FindFirstChild("CollectionRF")
+local HatchRemote = Events and Events:FindFirstChild("HatchEggEvent")
+local PlantRemote = Events and Events:FindFirstChild("PlantEggEvent")
+local FeedRemote = Events and Events:FindFirstChild("FeedEggEvent")
+local SacrificeRemote = Functions and Functions:FindFirstChild("SacrificeFunction")
+local ZonesRF = Functions and Functions:FindFirstChild("ZonesRF")
+
+-- ========== CACHE DE ZONAS ==========
+local zoneCache = {}
+local zoneList = {
+    "SummerEvent1", "WinterEvent1", "EleEgg1", "6", "4", "15", "10", "27",
+    "30", "11", "34", "12.1", "1", "3", "7", "8", "9", "12", "13", "14",
+    "Boss1", "Boss2", "Boss4",
+    "SummerEventZone", "WinterEventZone", "Zone12.1", "ElementEventZone1",
+    "Zone2", "Zone3", "Zone5", "Zone10", "Zone12",
+    "Zone2B1", "Zone5B1", "Zone10B1", "Zone12B1", "Zone12B3", "Zone12B2",
+    "SummerEventZoneB1", "WinterEventZoneB1", "ElementEventZoneB1"
+}
+
+for _, z in ipairs(zoneList) do
+    local success, result = pcall(function() return Workspace.Zones:FindFirstChild(z) end)
+    if success and result then zoneCache[z] = result end
+end
+
+-- ========== CACHE DE PETS (ATUALIZADO A CADA 0.5s) ==========
+local petCache = {}
+local lastPetUpdate = 0
+local PET_UPDATE_INTERVAL = 0.5
+
+local function updatePets()
+    local now = os.clock()
+    if now - lastPetUpdate > PET_UPDATE_INTERVAL then
+        if LocalPlayer.Character then
+            local petsObj = LocalPlayer.Character:FindFirstChild("Pets")
+            if petsObj then
+                local pets = petsObj:GetChildren()
+                for i, v in ipairs(pets) do petCache[i] = v end
+                for i = #pets + 1, #petCache do petCache[i] = nil end
+            else
+                for i = 1, #petCache do petCache[i] = nil end
+            end
+        else
+            for i = 1, #petCache do petCache[i] = nil end
+        end
+        lastPetUpdate = now
+    end
+    return petCache
+end
+
+-- ========== CACHE DE NINHOS ==========
+local nestCache = nil
+local lastNestUpdate = 0
+local NEST_UPDATE_INTERVAL = 30
+
+local function updateNests()
+    local now = os.clock()
+    if now - lastNestUpdate > NEST_UPDATE_INTERVAL then
+        nestCache = Workspace:FindFirstChild("Nests")
+        lastNestUpdate = now
+    end
+    return nestCache
+end
+
+-- ========== MAPA DE BOSSES ==========
+local bossZoneMap = {
+    Naga = "Zone2B1",
+    ["Lava Monster"] = "Zone5B1",
+    ["Tiki Monster"] = "Zone10B1",
+    ["The Frozen Ancient"] = "Zone12B1",
+    ["The Big 100M"] = "Zone12B3",
+    ["The Ethereal Everia"] = "Zone12B2",
+    ["Hornet Boss"] = "SummerEventZoneB1",
+    ["The Ice Serpent"] = "WinterEventZoneB1",
+    ["Great Sphinx"] = "ElementEventZoneB1",
+}
+
+local bossList = {
+    "Naga", "Lava Monster", "Tiki Monster", "The Frozen Ancient", "The Big 100M",
+    "The Ethereal Everia", "Hornet Boss", "The Ice Serpent", "Great Sphinx"
+}
+
+local bossEnabled = {}
+for _, name in ipairs(bossList) do bossEnabled[name] = true end
+
+-- ========== LISTA DE INIMIGOS (TODOS COM ATTACK ALL) ==========
+local enemyZones = {
+    { name = "Summer", zone = "SummerEventZone" },     -- Todos os inimigos da Summer Zone
+    { name = "Winter", zone = "WinterEventZone" },     -- Todos os inimigos da Winter Zone
+    { name = "Draco", zone = "Zone12" },                -- Todos os inimigos da Draco Zone
+    { name = "Sphinx", zone = "ElementEventZone1" },    -- Todos os inimigos da Sphinx Zone
+    { name = "Crystal", zone = "Zone12.1" },             -- Todos os inimigos da Crystal Zone
+    { name = "Mummy", zone = "Zone2" },                  -- Todos os inimigos da Zone2 (inclui Cursed Mummy)
+    { name = "Spike", zone = "Zone3" },                   -- Todos os inimigos da Zone3 (inclui Dark Spike)
+}
+
+local enemyEnabled = {}
+for i = 1, #enemyZones do enemyEnabled[i] = false end
+
+-- ========== ZONAS DE COMIDA ==========
+local foodZones = {
+    { name = "Crystal Food", zone = "Zone12.1", enabled = false },
+    { name = "Draco Food", zone = "Zone12", enabled = false },
+}
+
+-- ========== CONFIGURAÇÕES ==========
+local config = {
+    farmBosses = false,
+    farmEnemies = false,
+    farmFood = false,
+    autoPlant = false,
+    autoHatch = false,
+    autoNests = false,
+    doubleJump = false,
+    wallspeed = 16,
+    bossAttackDelay = 0.5,
+    enemyDelay = 0.5,
+    foodDelay = 0.5,
+    eggDelay = 0.1,
+}
+
+-- ========== ESTADO DOS BOSSES ATIVOS ==========
+local activeBosses = {}
+local eggsSelected = {}
+
+-- ========== DADOS DOS OVOS (TODOS OS OVOS) ==========
+local eggData = {
+    { name = "Summer Egg", zone = "SummerEvent1" },
+    { name = "Winter Egg", zone = "WinterEvent1" },
+    { name = "Sphinx Egg", zone = "EleEgg1" },
+    { name = "Desert Egg", zone = "6" },
+    { name = "Swamp Egg", zone = "4" },
+    { name = "Sky Egg", zone = "15" },
+    { name = "Cosmos Egg", zone = "10" },
+    { name = "Void Egg", zone = "27" },
+    { name = "Tiki Egg", zone = "30" },
+    { name = "Tiki Island Egg", zone = "11" },
+    { name = "Draco Egg", zone = "34" },
+    { name = "Crystal Egg", zone = "12.1" },
+    { name = "Octopus Egg", zone = "30" },
+    { name = "Forest Egg", zone = "1" },
+    { name = "Frozen Egg", zone = "3" },
+    { name = "Magma Egg", zone = "7" },
+    { name = "Atlantis Egg", zone = "8" },
+    { name = "Aqua Egg", zone = "9" },
+    { name = "Egg Of Oblivion", zone = "12" },
+    { name = "Mythical Egg", zone = "13" },
+    { name = "Legendary Egg", zone = "14" },
+}
+
+-- ========== FUNÇÕES DE ATAQUE SEGURAS ==========
+local function safeAttackEnemy(enemy, pet)
+    if CombatRemote then
+        pcall(CombatRemote.InvokeServer, CombatRemote, "AttackEnemy", enemy, pet)
+    end
+end
+
+local function safeCollectFood(food, pet)
+    if CollectionRemote then
+        pcall(CollectionRemote.InvokeServer, CollectionRemote, "CollectFood", food, pet)
+    end
+end
+
+-- ========== FARM DE INIMIGOS (1 PET POR INIMIGO - TODOS OS INIMIGOS DA ZONA) ==========
+local function attackEnemiesInZone(zoneName)
+    local zone = zoneCache[zoneName]
+    if not zone then return end
+    
+    local enemiesObj = zone:FindFirstChild("Enemies")
+    if not enemiesObj then return end
+    
+    -- Pega lista ATUAL de TODOS os inimigos da zona
+    local enemies = enemiesObj:GetChildren()
+    if #enemies == 0 then return end
+    
+    -- Pega lista ATUAL de pets
+    local pets = updatePets()
+    if #pets == 0 then return end
+    
+    -- Distribui 1 pet para cada inimigo (circular)
+    -- Isso garante que TODOS os inimigos da zona sejam atacados
+    for i, enemy in ipairs(enemies) do
+        local pet = pets[((i-1) % #pets) + 1]
+        safeAttackEnemy(enemy, pet)
+    end
+end
+
+-- ========== FARM DE BOSSES (TODOS OS PETS EM CADA BOSS) ==========
+local function attackBosses()
+    if #activeBosses == 0 then return end
+    
+    local pets = updatePets()
+    if #pets == 0 then return end
+    
+    for _, boss in ipairs(activeBosses) do
+        if boss and boss.Parent then
+            -- Todos os pets atacam o mesmo boss
+            for _, pet in ipairs(pets) do
+                safeAttackEnemy(boss, pet)
+            end
+            task.wait(config.bossAttackDelay) -- Delay entre bosses
+        end
+    end
+end
+
+-- ========== FARM DE FOOD (1 PET POR COMIDA) ==========
+local function collectFood()
+    if not config.farmFood then return end
+    
+    for _, fz in ipairs(foodZones) do
+        if fz.enabled then
+            local zone = zoneCache[fz.zone]
+            if zone then
+                local foodSpawns = zone:FindFirstChild("FoodSpawns")
+                if foodSpawns then
+                    -- Pega lista ATUAL de comidas
+                    local foods = foodSpawns:GetChildren()
+                    if #foods > 0 then
+                        -- Pega lista ATUAL de pets
+                        local pets = updatePets()
+                        if #pets > 0 then
+                            -- Distribui 1 pet para cada comida (circular)
+                            for fi, food in ipairs(foods) do
+                                local pet = pets[((fi-1) % #pets) + 1]
+                                safeCollectFood(food, pet)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- ========== FUNÇÕES DE EGGS ==========
+local function doPlanting()
+    if not config.autoPlant or #eggsSelected == 0 or not PlantRemote then return end
+    for _, zone in ipairs(eggsSelected) do
+        for _ = 1, 9 do
+            pcall(PlantRemote.FireServer, PlantRemote, zone)
+        end
+    end
+end
+
+local function doHatching()
+    if not config.autoHatch or not HatchRemote then return end
+    pcall(HatchRemote.FireServer, HatchRemote)  -- Apenas 1 hatch por ciclo
+end
+
+local function doNests()
+    if not config.autoNests or not FeedRemote then return end
+    local nests = updateNests()
+    if nests then
+        for _, nest in ipairs(nests:GetChildren()) do
+            for _ = 1, 2 do  -- 2 feeds por ninho por ciclo
+                pcall(FeedRemote.FireServer, FeedRemote, nest)
+            end
+        end
+    end
+end
+
+-- ========== SCAN DE BOSSES ==========
+local function scanBosses()
+    if not config.farmBosses then
+        activeBosses = {}
+        return
+    end
+    
+    local new = {}
+    for _, name in ipairs(bossList) do
+        if bossEnabled[name] then
+            local zone = Workspace.Zones:FindFirstChild(bossZoneMap[name])
+            if zone then
+                local enemies = zone:FindFirstChild("Enemies")
+                if enemies then
+                    local enemy = enemies:FindFirstChild(name)
+                    if enemy then
+                        table.insert(new, enemy)
+                    end
+                end
+            end
+        end
+    end
+    activeBosses = new
+end
+
+-- ========== SACRIFÍCIO ==========
+local function sacrificePet(petName)
+    if SacrificeRemote then
+        local success = pcall(function() SacrificeRemote:InvokeServer("SacrificeWell", petName) end)
+        if success then
+            game:GetService("StarterGui"):SetCore("SendNotification", {
+                Title = "Sacrifice",
+                Text = petName .. " sacrificed!",
+                Duration = 1
+            })
+        end
+    end
+end
+
+-- ========== REMOVER ANIMAÇÃO DE HATCH ==========
+local function removeHatchAnimation()
+    local ev = ReplicatedStorage and ReplicatedStorage:FindFirstChild("Remotes")
+            and ReplicatedStorage.Remotes:FindFirstChild("Events")
+            and ReplicatedStorage.Remotes.Events:FindFirstChild("HatchAnimationEvent")
+    if ev then ev:Destroy() end
+end
+
+-- ========== SISTEMA DE TAREFAS ==========
+local active = false
+local mainThread = nil
+local tasks = {}
+
+local function addTask(name, func, interval)
+    table.insert(tasks, { func = func, interval = interval, nextTime = 0 })
+end
+
+local function mainLoop()
+    while active do
+        local now = os.clock()
+        for _, task in ipairs(tasks) do
+            if now >= task.nextTime then
+                local s, e = pcall(task.func)
+                if not s then warn("Task error:", e) end
+                task.nextTime = now + task.interval
+            end
+        end
+        task.wait(0.05)
+    end
+end
+
+-- ========== INICIAR FARM ==========
+local function start()
+    if active then return end
+    active = true
+    tasks = {}
+    
+    -- Pré-carregar todas as zonas importantes
+    if ZonesRF then
+        pcall(ZonesRF.InvokeServer, ZonesRF, "RequestZoneMap", "Zone12.1")
+        pcall(ZonesRF.InvokeServer, ZonesRF, "RequestZoneMap", "SummerEventZone")
+        pcall(ZonesRF.InvokeServer, ZonesRF, "RequestZoneMap", "WinterEventZone")
+        pcall(ZonesRF.InvokeServer, ZonesRF, "RequestZoneMap", "ElementEventZone1")
+        pcall(ZonesRF.InvokeServer, ZonesRF, "RequestZoneMap", "Zone12")
+        pcall(ZonesRF.InvokeServer, ZonesRF, "RequestZoneMap", "Zone2")
+        pcall(ZonesRF.InvokeServer, ZonesRF, "RequestZoneMap", "Zone3")
+    end
+    
+    scanBosses()
+    
+    -- Adicionar tarefas
+    addTask("bossScan", scanBosses, 10)
+    addTask("bossAttack", function()
+        if config.farmBosses and #activeBosses > 0 then attackBosses() end
+    end, 0)
+    
+    -- Tarefa de inimigos (ataca TODAS as zonas ativadas)
+    addTask("enemyAttack", function()
+        if config.farmEnemies then
+            for idx, zoneInfo in ipairs(enemyZones) do
+                if enemyEnabled[idx] then
+                    attackEnemiesInZone(zoneInfo.zone)
+                end
+            end
+        end
+    end, config.enemyDelay)
+    
+    -- Tarefa de food
+    addTask("foodCollect", collectFood, config.foodDelay)
+    
+    -- Tarefas de eggs
+    addTask("plant", doPlanting, config.eggDelay)
+    addTask("hatch", doHatching, config.eggDelay)
+    addTask("nests", doNests, config.eggDelay)
+    
+    mainThread = task.spawn(mainLoop)
+    game:GetService("StarterGui"):SetCore("SendNotification", {
+        Title = "GK Hub",
+        Text = "Farm started!",
+        Duration = 3
+    })
+end
+
+-- ========== PARAR FARM ==========
+local function stop()
+    active = false
+    if mainThread then
+        task.cancel(mainThread)
+        mainThread = nil
+    end
+    activeBosses = {}
+    game:GetService("StarterGui"):SetCore("SendNotification", {
+        Title = "GK Hub",
+        Text = "Farm stopped.",
+        Duration = 2
+    })
+end
+
+-- ========== INTERFACE RAYFIELD ==========
+local win = Rayfield:CreateWindow({
+    Name = "GK Hub",
+    LoadingTitle = "Pet Swarm Sim",
+    LoadingSubtitle = "Complete Edition",
+    ConfigurationSaving = { Enabled = true, FolderName = "gkhub", FileName = "Config" },
+    Theme = "Dark"
+})
+
+-- ========== MAIN TAB ==========
+local mainTab = win:CreateTab("Main")
+mainTab:CreateSection("Control")
+mainTab:CreateButton({ Name = "Start Farming", Callback = start })
+mainTab:CreateButton({ Name = "Stop Farming", Callback = stop })
+
+mainTab:CreateSection("Status")
+local statusLabel = mainTab:CreateLabel("Status: Stopped")
+local bossStatus = mainTab:CreateLabel("Bosses: OFF")
+local enemyStatus = mainTab:CreateLabel("Enemies: OFF")
+local foodStatus = mainTab:CreateLabel("Food: OFF")
+local eggStatus = mainTab:CreateLabel("Eggs: OFF")
+
+task.spawn(function()
+    while true do
+        task.wait(0.5)
+        if active then
+            statusLabel:Set("Status: Active")
+            bossStatus:Set("Bosses: " .. (config.farmBosses and "ON" or "OFF"))
+            
+            local anyEnemy = false
+            for _, enabled in ipairs(enemyEnabled) do
+                if enabled then anyEnemy = true break end
+            end
+            enemyStatus:Set("Enemies: " .. (anyEnemy and "ON" or "OFF"))
+            
+            local anyFood = false
+            for _, fz in ipairs(foodZones) do
+                if fz.enabled then anyFood = true break end
+            end
+            foodStatus:Set("Food: " .. (anyFood and "ON" or "OFF"))
+            
+            eggStatus:Set("Eggs: " .. ((config.autoPlant or config.autoHatch) and "ON" or "OFF"))
+        else
+            statusLabel:Set("Status: Stopped")
+            bossStatus:Set("Bosses: OFF")
+            enemyStatus:Set("Enemies: OFF")
+            foodStatus:Set("Food: OFF")
+            eggStatus:Set("Eggs: OFF")
+        end
+    end
+end)
+
+mainTab:CreateSection("Credits")
+mainTab:CreateLabel("developed by Maveryk1t")
+mainTab:CreateLabel("yt: Maveryk1t")
+mainTab:CreateLabel("discord: knzd1")
+
+-- ========== SPEED TAB ==========
+local speedTab = win:CreateTab("Speed")
+speedTab:CreateSection("Delays")
+speedTab:CreateSlider({
+    Name = "Boss Attack Delay",
+    Range = {0.1, 1},
+    Increment = 0.1,
+    CurrentValue = config.bossAttackDelay,
+    Callback = function(v) config.bossAttackDelay = v end
+})
+speedTab:CreateSlider({
+    Name = "Enemy Cycle Delay",
+    Range = {0.1, 1},
+    Increment = 0.1,
+    CurrentValue = config.enemyDelay,
+    Callback = function(v) config.enemyDelay = v end
+})
+speedTab:CreateSlider({
+    Name = "Food Cycle Delay",
+    Range = {0.1, 3},
+    Increment = 0.1,
+    CurrentValue = config.foodDelay,
+    Callback = function(v) config.foodDelay = v end
+})
+speedTab:CreateSlider({
+    Name = "Egg Cycle Delay",
+    Range = {0.1, 2},
+    Increment = 0.1,
+    CurrentValue = config.eggDelay,
+    Callback = function(v) config.eggDelay = v end
+})
+
+-- ========== ENEMIES TAB (TODAS AS ZONAS COM ATTACK ALL) ==========
+local enemiesTab = win:CreateTab("Enemies")
+enemiesTab:CreateSection("Enemy Farming (ALL enemies in zone)")
+enemiesTab:CreateToggle({
+    Name = "Enable Enemies",
+    CurrentValue = config.farmEnemies,
+    Callback = function(v) config.farmEnemies = v end
+})
+
+enemiesTab:CreateSection("Zones")
+enemiesTab:CreateToggle({
+    Name = "Summer (ALL)",
+    CurrentValue = enemyEnabled[1],
+    Callback = function(v) enemyEnabled[1] = v end
+})
+enemiesTab:CreateToggle({
+    Name = "Winter (ALL)",
+    CurrentValue = enemyEnabled[2],
+    Callback = function(v) enemyEnabled[2] = v end
+})
+enemiesTab:CreateToggle({
+    Name = "Draco (ALL)",
+    CurrentValue = enemyEnabled[3],
+    Callback = function(v) enemyEnabled[3] = v end
+})
+enemiesTab:CreateToggle({
+    Name = "Sphinx (ALL)",
+    CurrentValue = enemyEnabled[4],
+    Callback = function(v) enemyEnabled[4] = v end
+})
+enemiesTab:CreateToggle({
+    Name = "Crystal (ALL)",
+    CurrentValue = enemyEnabled[5],
+    Callback = function(v) enemyEnabled[5] = v end
+})
+enemiesTab:CreateToggle({
+    Name = "Mummy (ALL)",
+    CurrentValue = enemyEnabled[6],
+    Callback = function(v) enemyEnabled[6] = v end
+})
+enemiesTab:CreateToggle({
+    Name = "Spike (ALL)",
+    CurrentValue = enemyEnabled[7],
+    Callback = function(v) enemyEnabled[7] = v end
+})
+
+-- ========== FOOD TAB ==========
+local foodTab = win:CreateTab("Food")
+foodTab:CreateSection("Food Zones (1 pet per food)")
+foodTab:CreateToggle({
+    Name = "Enable Food",
+    CurrentValue = config.farmFood,
+    Callback = function(v) config.farmFood = v end
+})
+foodTab:CreateToggle({
+    Name = "Crystal Food",
+    CurrentValue = foodZones[1].enabled,
+    Callback = function(v) foodZones[1].enabled = v end
+})
+foodTab:CreateToggle({
+    Name = "Draco Food",
+    CurrentValue = foodZones[2].enabled,
+    Callback = function(v) foodZones[2].enabled = v end
+})
+
+-- ========== BOSSES TAB ==========
+local bossTab = win:CreateTab("Bosses")
+bossTab:CreateSection("Boss Control")
+bossTab:CreateToggle({
+    Name = "Enable Boss Farming",
+    CurrentValue = config.farmBosses,
+    Callback = function(v) config.farmBosses = v end
+})
+bossTab:CreateToggle({
+    Name = "Enable All Bosses",
+    CurrentValue = true,
+    Callback = function(v)
+        for _, name in ipairs(bossList) do bossEnabled[name] = v end
+    end
+})
+
+bossTab:CreateSection("Boss List")
+for _, name in ipairs(bossList) do
+    bossTab:CreateToggle({
+        Name = name,
+        CurrentValue = bossEnabled[name],
+        Callback = function(v) bossEnabled[name] = v end
+    })
+end
+
+-- ========== EGGS TAB (TODOS OS OVOS) ==========
+local eggTab = win:CreateTab("Eggs")
+eggTab:CreateSection("Eggs Control")
+eggTab:CreateToggle({
+    Name = "Auto Plant (9x)",
+    CurrentValue = config.autoPlant,
+    Callback = function(v) config.autoPlant = v end
+})
+eggTab:CreateToggle({
+    Name = "Auto Hatch (1x)",
+    CurrentValue = config.autoHatch,
+    Callback = function(v) config.autoHatch = v end
+})
+eggTab:CreateToggle({
+    Name = "Auto Nests (2x)",
+    CurrentValue = config.autoNests,
+    Callback = function(v) config.autoNests = v end
+})
+
+eggTab:CreateButton({
+    Name = "Remove Hatch Animation",
+    Callback = removeHatchAnimation
+})
+
+eggTab:CreateSection("Select Eggs")
+for _, egg in ipairs(eggData) do
+    eggTab:CreateToggle({
+        Name = egg.name,
+        CurrentValue = false,
+        Callback = function(val)
+            if val then
+                if not table.find(eggsSelected, egg.zone) then
+                    table.insert(eggsSelected, egg.zone)
+                end
+            else
+                local idx = table.find(eggsSelected, egg.zone)
+                if idx then table.remove(eggsSelected, idx) end
+            end
+        end
+    })
+end
+
+-- ========== SACRIFICE TAB ==========
+local sacrificeTab = win:CreateTab("Sacrifice")
+
+sacrificeTab:CreateSection("Summer Event")
+sacrificeTab:CreateButton({
+    Name = "Queen Bee - Once",
+    Callback = function() sacrificePet("Queen Bee") end
+})
+sacrificeTab:CreateButton({
+    Name = "King Bee - Once",
+    Callback = function() sacrificePet("King Bee") end
+})
+
+sacrificeTab:CreateSection("Winter Event")
+sacrificeTab:CreateButton({
+    Name = "Frozen Werewolf - Once",
+    Callback = function() sacrificePet("Frozen Werewolf") end
+})
+sacrificeTab:CreateButton({
+    Name = "Walrus - Once",
+    Callback = function() sacrificePet("Walrus") end
+})
+
+sacrificeTab:CreateSection("Sphinx Event")
+sacrificeTab:CreateButton({
+    Name = "Fennec Fox - Once",
+    Callback = function() sacrificePet("Fennec Fox") end
+})
+sacrificeTab:CreateButton({
+    Name = "Mystic Camel - Once",
+    Callback = function() sacrificePet("Mystic Camel") end
+})
+
+sacrificeTab:CreateSection("Crystal Island")
+sacrificeTab:CreateButton({
+    Name = "Orb - Once",
+    Callback = function() sacrificePet("Orb") end
+})
+
+-- ========== MISC TAB ==========
+local miscTab = win:CreateTab("Misc")
+miscTab:CreateSection("Movement")
+
+local jumpConnection, jumpCount
+miscTab:CreateToggle({
+    Name = "Infinite Double Jump",
+    CurrentValue = config.doubleJump,
+    Callback = function(v)
+        config.doubleJump = v
+        if v then
+            local humanoid = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+            if humanoid then
+                humanoid:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
+                jumpCount = 0
+                if not jumpConnection then
+                    jumpConnection = humanoid.Jumping:Connect(function()
+                        jumpCount = jumpCount + 1
+                        if jumpCount >= 2 then
+                            humanoid.Jump = true
+                            jumpCount = 0
+                        end
+                    end)
+                end
+            end
+        elseif jumpConnection then
+            jumpConnection:Disconnect()
+            jumpConnection = nil
+            jumpCount = 0
+        end
+    end
+})
+
+miscTab:CreateSlider({
+    Name = "Walk Speed",
+    Range = {16, 100},
+    Increment = 1,
+    CurrentValue = config.wallspeed,
+    Callback = function(v)
+        config.wallspeed = v
+        local humanoid = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+        if humanoid then humanoid.WalkSpeed = v end
+    end
+})
+
+miscTab:CreateSection("Hotkey")
+miscTab:CreateLabel("Press H to hide/show GUI")
+
+local guiVisible = true
+UserInputService.InputBegan:Connect(function(input, gp)
+    if not gp and input.KeyCode == Enum.KeyCode.H then
+        guiVisible = not guiVisible
+        for _, v in pairs(win:GetChildren()) do
+            if v:IsA("ScreenGui") then v.Enabled = guiVisible end
+        end
+    end
+end)
+
+-- ========== INICIALIZAÇÃO ==========
+game:GetService("StarterGui"):SetCore("SendNotification", {
+    Title = "GK Hub",
+    Text = "Loaded!",
+    Duration = 3
+})
